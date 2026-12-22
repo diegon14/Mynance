@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import db from './database/db.js';
+import dashboardRoutes from './routes/dashboardRoutes.js';
 import accountRoutes from './routes/accountRoutes.js'
 import transactionRoutes from './routes/transactionRoutes.js'
 import goalRoutes from './routes/goalRoutes.js';
@@ -14,6 +14,8 @@ app.use(express.json());
 app.get('/', (req, res) => {
     res.send('Mynance API is running!');
 });
+
+app.use('/api/dashboard', dashboardRoutes);
 
 app.use('/api/accounts', accountRoutes);
 
