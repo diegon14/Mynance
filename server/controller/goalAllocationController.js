@@ -341,3 +341,71 @@ export const withdrawAllocation = (req, res) => {
         });
     }
 };
+
+export const getAllocations = (req, res) => {
+    try {
+        const { goal_id, account_id } = req.query;
+
+        let query = `
+            SELECT
+                ga.*,
+                g.name AS goal_name,
+                a.name AS account_name
+            FROM goal_allocations ga
+            JOIN goals g ON ga.goal_id = g.id
+            JOIN accounts a ON ga.account_id = a.id
+        `;
+
+        const conditions = [];
+        const params = [];
+
+        // Filter by goal
+        if (goal_id !== undefined) {
+            const goalId = Number(goal_id);
+
+            if (!Number.isInteger(goalId) || goalId <= 0) {
+                return res.status(400).json({
+                    error: 'Invalid goal ID.'
+                });
+            }
+
+            conditions.push('ga.goal_id = ?');
+            params.push(goalId);
+        }
+
+        // Filter by account
+        if (account_id !== undefined) {
+            const accountId = Number(account_id);
+
+            if (!Number.isInteger(accountId) || accountId <= 0) {
+                return res.status(400).json({
+                    error: 'Invalid account ID.'
+                });
+            }
+
+            conditions.push('ga.account_id = ?');
+            params.push(accountId);
+        }
+
+        // Add filters to query
+        if (conditions.length > 0) {
+            query += ` WHERE ${conditions.join(' AND ')}`;
+        }
+
+        query += ` ORDER BY ga.date DESC, ga.id DESC`;
+
+        const allocations = db.prepare(query).all(...params);
+
+        return res.status(200).json({
+            count: allocations.length,
+            allocations
+        });
+
+    } catch (error) {
+        console.error('Error retrieving allocations:', error);
+
+        return res.status(500).json({
+            error: 'Failed to retrieve allocations.'
+        });
+    }
+};
