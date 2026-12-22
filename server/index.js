@@ -3,6 +3,7 @@ import cors from 'cors';
 import db from './database/db.js';
 import accountRoutes from './routes/accountRoutes.js'
 import transactionRoutes from './routes/transactionRoutes.js'
+import goalRoutes from './routes/goalRoutes.js';
 
 const app = express();
 
@@ -13,17 +14,11 @@ app.get('/', (req, res) => {
     res.send('Mynance API is running!');
 });
 
-app.get('/api/accounts', (req, res) => {
-    const accounts = db.prepare(
-        'SELECT * FROM accounts'
-    ).all();
-
-    res.json(accounts);
-});
-
 app.use('/api/accounts', accountRoutes);
 
 app.use('/api/transactions', transactionRoutes);
+
+app.use('/api/goals', goalRoutes);
 
 app.listen(3000, () => {
     console.log('Mynance API running on port 3000');
