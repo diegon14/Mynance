@@ -226,3 +226,46 @@ export const getTransactionById = (req, res) => {
         });
     }
 }
+
+export const deleteTransaction = (req, res) => {
+    try {
+        const { id } = req.params;
+        const transactionId = Number(id);
+
+        if (!Number.isInteger(transactionId) || transactionId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid transaction ID.'
+            });
+        }    
+        
+        // Check if transaction exists
+        const transaction = db.prepare(`
+            SELECT * FROM transactions
+            WHERE id = ?
+        `).get(transactionId);
+
+        if (!transaction) {
+            return res.status(404).json({
+                error: 'Transaction not found.'
+            });
+        }
+
+        // Delete transaction
+        db.prepare(`
+            DELETE FROM transactions
+            WHERE id = ?
+        `).run(transactionId);
+
+        return res.status(200).json({
+            message: 'Transaction deleted successfully.',
+            transaction
+        });
+
+    } catch (error) {
+        console.error('Error deleting transaction', error);
+
+        return res.status(500).json({
+            error: 'Failed to delete transaction.'
+        });
+    }
+}
