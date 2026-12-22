@@ -50,7 +50,7 @@ export const createAllocation = (req, res) => {
             });
         }
 
-        // Perform balance checks and insertion atomically
+        // Perform validation and insertion atomically
         const createAllocationTransaction = db.transaction(() => {
 
             // Check account
@@ -69,7 +69,7 @@ export const createAllocation = (req, res) => {
 
             // Check goal
             const goal = db.prepare(`
-                SELECT id, name, status
+                SELECT id, name, status, target_cents
                 FROM goals
                 WHERE id = ?
             `).get(goal_id);
@@ -85,7 +85,44 @@ export const createAllocation = (req, res) => {
             if (goal.status !== 'active') {
                 return {
                     status: 409,
-                    body: { error: 'Cannot allocate money to a completed goal.' }
+                    body: {
+                        error: 'Cannot allocate money to a completed goal.'
+                    }
+                };
+            }
+
+            // Calculate current savings for this goal
+            const goalSavings = db.prepare(`
+                SELECT
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN action = 'allocate'
+                                    THEN amount_cents
+                                WHEN action = 'withdraw'
+                                    THEN -amount_cents
+                                ELSE 0
+                            END
+                        ), 0
+                    ) AS current_savings
+                FROM goal_allocations
+                WHERE goal_id = ?
+            `).get(goal_id);
+
+            // Calculate remaining goal amount
+            const remainingGoalAmount = Math.max(
+                0,
+                goal.target_cents - goalSavings.current_savings
+            );
+
+            // Prevent allocation beyond goal target
+            if (amount_cents > remainingGoalAmount) {
+                return {
+                    status: 409,
+                    body: {
+                        error: 'Allocation exceeds the remaining goal amount.',
+                        remaining_goal_cents: remainingGoalAmount
+                    }
                 };
             }
 
@@ -128,7 +165,7 @@ export const createAllocation = (req, res) => {
             const availableBalance =
                 balance.total_balance - reserved.reserved_balance;
 
-            // Prevent over-allocation
+            // Prevent allocation beyond available account balance
             if (amount_cents > availableBalance) {
                 return {
                     status: 409,
@@ -168,7 +205,8 @@ export const createAllocation = (req, res) => {
                 body: {
                     message: 'Money allocated successfully.',
                     allocation,
-                    available_cents: availableBalance - amount_cents
+                    available_cents: availableBalance - amount_cents,
+                    remaining_goal_cents: remainingGoalAmount - amount_cents
                 }
             };
         });

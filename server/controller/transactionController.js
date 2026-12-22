@@ -3,8 +3,6 @@ import db from '../database/db.js';
 
 export const postTransaction = (req, res) => {
     try {
-
-        // Extract request body
         const {
             account_id,
             title,
@@ -64,7 +62,7 @@ export const postTransaction = (req, res) => {
             });
         }
 
-        // Validate date format (YYYY-MM-DD)
+        // Validate date
         if (
             typeof date !== 'string' ||
             !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
@@ -94,8 +92,47 @@ export const postTransaction = (req, res) => {
             });
         }
 
-        // Insert transaction
-        const result = db.prepare(`
+        // Prepare database statements
+        const getOpeningBalance = db.prepare(`
+            SELECT id
+            FROM transactions
+            WHERE account_id = ?
+            AND type = 'opening_balance'
+        `);
+
+        const getTotalBalance = db.prepare(`
+            SELECT COALESCE(
+                SUM(
+                    CASE
+                        WHEN type IN ('opening_balance', 'income')
+                            THEN amount_cents
+                        WHEN type = 'expense'
+                            THEN -amount_cents
+                        ELSE 0
+                    END
+                ), 0
+            ) AS balance
+            FROM transactions
+            WHERE account_id = ?
+        `);
+
+        const getReservedBalance = db.prepare(`
+            SELECT COALESCE(
+                SUM(
+                    CASE
+                        WHEN action = 'allocate'
+                            THEN amount_cents
+                        WHEN action = 'withdraw'
+                            THEN -amount_cents
+                        ELSE 0
+                    END
+                ), 0
+            ) AS balance
+            FROM goal_allocations
+            WHERE account_id = ?
+        `);
+
+        const insertTransaction = db.prepare(`
             INSERT INTO transactions (
                 account_id,
                 title,
@@ -106,20 +143,58 @@ export const postTransaction = (req, res) => {
                 notes
             )
             VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(
-            account_id,
-            title.trim(),
-            amount_cents,
-            type,
-            category.trim(),
-            date,
-            notes ?? ''
-        );
+        `);
 
-        // Retrieve newly created transaction
-        const transaction = db.prepare(
-            'SELECT * FROM transactions WHERE id = ?'
-        ).get(result.lastInsertRowid);
+        const getTransaction = db.prepare(`
+            SELECT *
+            FROM transactions
+            WHERE id = ?
+        `);
+
+        // Execute validation and insertion atomically
+        const createTransaction = db.transaction(() => {
+
+            // Prevent duplicate opening balances
+            if (type === 'opening_balance') {
+                const existingOpeningBalance =
+                    getOpeningBalance.get(account_id);
+
+                if (existingOpeningBalance) {
+                    throw new Error('OPENING_BALANCE_EXISTS');
+                }
+            }
+
+            // Check available balance before expenses
+            if (type === 'expense') {
+                const totalBalance =
+                    getTotalBalance.get(account_id).balance;
+
+                const reservedBalance =
+                    getReservedBalance.get(account_id).balance;
+
+                const availableBalance =
+                    totalBalance - reservedBalance;
+
+                if (amount_cents > availableBalance) {
+                    throw new Error('INSUFFICIENT_FUNDS');
+                }
+            }
+
+            // Insert transaction
+            const result = insertTransaction.run(
+                account_id,
+                title.trim(),
+                amount_cents,
+                type,
+                category.trim(),
+                date,
+                notes ?? ''
+            );
+
+            return getTransaction.get(result.lastInsertRowid);
+        });
+
+        const transaction = createTransaction();
 
         return res.status(201).json({
             message: 'Transaction created successfully.',
@@ -127,6 +202,19 @@ export const postTransaction = (req, res) => {
         });
 
     } catch (error) {
+
+        if (error.message === 'INSUFFICIENT_FUNDS') {
+            return res.status(409).json({
+                error: 'Insufficient available balance. Some funds may be reserved for savings goals.'
+            });
+        }
+
+        if (error.message === 'OPENING_BALANCE_EXISTS') {
+            return res.status(409).json({
+                error: 'An opening balance already exists for this account.'
+            });
+        }
+
         console.error('Error posting transaction:', error);
 
         return res.status(500).json({
@@ -229,43 +317,115 @@ export const getTransactionById = (req, res) => {
 
 export const deleteTransaction = (req, res) => {
     try {
-        const { id } = req.params;
-        const transactionId = Number(id);
+        const transactionId = Number(req.params.id);
 
+        // Validate transaction ID
         if (!Number.isInteger(transactionId) || transactionId <= 0) {
             return res.status(400).json({
                 error: 'Invalid transaction ID.'
             });
-        }    
-        
-        // Check if transaction exists
-        const transaction = db.prepare(`
-            SELECT * FROM transactions
-            WHERE id = ?
-        `).get(transactionId);
+        }
 
-        if (!transaction) {
+        const getTransaction = db.prepare(`
+            SELECT *
+            FROM transactions
+            WHERE id = ?
+        `);
+
+        const getTotalBalance = db.prepare(`
+            SELECT COALESCE(
+                SUM(
+                    CASE
+                        WHEN type IN ('opening_balance', 'income')
+                            THEN amount_cents
+                        WHEN type = 'expense'
+                            THEN -amount_cents
+                        ELSE 0
+                    END
+                ), 0
+            ) AS balance
+            FROM transactions
+            WHERE account_id = ?
+        `);
+
+        const getReservedBalance = db.prepare(`
+            SELECT COALESCE(
+                SUM(
+                    CASE
+                        WHEN action = 'allocate'
+                            THEN amount_cents
+                        WHEN action = 'withdraw'
+                            THEN -amount_cents
+                        ELSE 0
+                    END
+                ), 0
+            ) AS balance
+            FROM goal_allocations
+            WHERE account_id = ?
+        `);
+
+        const removeTransaction = db.prepare(`
+            DELETE FROM transactions
+            WHERE id = ?
+        `);
+
+        const deleteTransactionSafely = db.transaction(() => {
+
+            const transaction = getTransaction.get(transactionId);
+
+            if (!transaction) {
+                return { notFound: true };
+            }
+
+            const totalBalance =
+                getTotalBalance.get(transaction.account_id).balance;
+
+            const reservedBalance =
+                getReservedBalance.get(transaction.account_id).balance;
+
+            // Calculate balance after deleting this transaction
+            const newBalance =
+                totalBalance -
+                (transaction.type === 'expense'
+                    ? -transaction.amount_cents
+                    : transaction.amount_cents);
+
+            const newAvailableBalance =
+                newBalance - reservedBalance;
+
+            if (newAvailableBalance < 0) {
+                return { insufficientFunds: true };
+            }
+
+            removeTransaction.run(transactionId);
+
+            return { transaction };
+        });
+
+        const result = deleteTransactionSafely();
+
+        if (result.notFound) {
             return res.status(404).json({
                 error: 'Transaction not found.'
             });
         }
 
-        // Delete transaction
-        db.prepare(`
-            DELETE FROM transactions
-            WHERE id = ?
-        `).run(transactionId);
+        if (result.insufficientFunds) {
+            return res.status(409).json({
+                error: 'Cannot delete this transaction because it would leave insufficient funds to cover existing savings allocations.'
+            });
+        }
 
         return res.status(200).json({
             message: 'Transaction deleted successfully.',
-            transaction
+            transaction: result.transaction
         });
 
     } catch (error) {
-        console.error('Error deleting transaction', error);
+        console.error('Error deleting transaction:', error);
 
         return res.status(500).json({
             error: 'Failed to delete transaction.'
         });
     }
-}
+};
