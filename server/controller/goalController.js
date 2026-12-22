@@ -88,14 +88,53 @@ export const createGoal = (req, res) => {
 export const getGoals = (req, res) => {
     try {
         const goals = db.prepare(`
-            SELECT *
-            FROM goals
-            ORDER BY created_at DESC, id DESC
+            SELECT
+                g.*,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN ga.action = 'allocate'
+                                THEN ga.amount_cents
+                            WHEN ga.action = 'withdraw'
+                                THEN -ga.amount_cents
+                            ELSE 0
+                        END
+                    ), 0
+                ) AS current_savings_cents
+
+            FROM goals g
+
+            LEFT JOIN goal_allocations ga
+                ON g.id = ga.goal_id
+
+            GROUP BY g.id
+            ORDER BY g.created_at DESC, g.id DESC
         `).all();
 
+        const goalsWithProgress = goals.map(goal => {
+            const remaining = Math.max(
+                0,
+                goal.target_cents - goal.current_savings_cents
+            );
+
+            const percentage = Math.min(
+                100,
+                Number((
+                    (goal.current_savings_cents / goal.target_cents) * 100
+                ).toFixed(2))
+            );
+
+            return {
+                ...goal,
+                remaining_cents: remaining,
+                progress_percentage: percentage,
+                completed: goal.current_savings_cents >= goal.target_cents
+            };
+        });
+
         return res.status(200).json({
-            count: goals.length,
-            goals
+            count: goalsWithProgress.length,
+            goals: goalsWithProgress
         });
 
     } catch (error) {
@@ -195,6 +234,86 @@ export const deleteGoal = (req, res) => {
 
         return res.status(500).json({
             error: 'Failed to delete savings goal.'
+        });
+    }
+};
+
+const getGoalProgress = db.prepare(`
+    SELECT
+        g.id,
+        g.name,
+        g.target_cents,
+        g.status,
+
+        COALESCE(
+            SUM(
+                CASE
+                    WHEN ga.action = 'allocate'
+                        THEN ga.amount_cents
+                    WHEN ga.action = 'withdraw'
+                        THEN -ga.amount_cents
+                    ELSE 0
+                END
+            ), 0
+        ) AS current_savings_cents
+
+    FROM goals g
+    LEFT JOIN goal_allocations ga
+        ON g.id = ga.goal_id
+
+    WHERE g.id = ?
+
+    GROUP BY g.id
+`);
+
+export const getGoalProgressById = (req, res) => {
+    try {
+        const goalId = Number(req.params.id);
+
+        if (!Number.isInteger(goalId) || goalId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid goal ID.'
+            });
+        }
+
+        const goal = getGoalProgress.get(goalId);
+
+        if (!goal) {
+            return res.status(404).json({
+                error: 'Savings goal not found.'
+            });
+        }
+
+        const currentSavings = goal.current_savings_cents;
+        const target = goal.target_cents;
+
+        const remaining = Math.max(0, target - currentSavings);
+
+        const percentage = Math.min(
+            100,
+            Number(((currentSavings / target) * 100).toFixed(2))
+        );
+
+        const completed = currentSavings >= target;
+
+        return res.status(200).json({
+            goal: {
+                id: goal.id,
+                name: goal.name,
+                status: goal.status,
+                target_cents: target,
+                current_savings_cents: currentSavings,
+                remaining_cents: remaining,
+                progress_percentage: percentage,
+                completed
+            }
+        });
+
+    } catch (error) {
+        console.error('Error calculating goal progress:', error);
+
+        return res.status(500).json({
+            error: 'Failed to calculate goal progress.'
         });
     }
 };
