@@ -142,3 +142,59 @@ export const getGoalById = (req, res) => {
         });
     }
 };
+
+export const deleteGoal = (req, res) => {
+    try {
+        const { id } = req.params;
+        const goalId = Number(id);
+
+        if (!Number.isInteger(goalId) || goalId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid goal ID.'
+            });
+        }
+
+        // Check whether goal exists
+        const goal = db.prepare(`
+            SELECT *
+            FROM goals
+            WHERE id = ?
+        `).get(goalId);
+
+        if (!goal) {
+            return res.status(404).json({
+                error: 'Savings goal not found.'
+            });
+        }
+
+        // Check for existing allocations
+        const allocations = db.prepare(`
+            SELECT COUNT(*) AS count
+            FROM goal_allocations
+            WHERE goal_id = ?
+        `).get(goalId);
+
+        if (allocations.count > 0) {
+            return res.status(409).json({
+                error: 'Cannot delete a goal with existing allocations.'
+            });
+        }
+
+        db.prepare(`
+            DELETE FROM goals
+            WHERE id = ?
+        `).run(goalId);
+
+        return res.status(200).json({
+            message: 'Savings goal deleted successfully.',
+            goal
+        });
+
+    } catch (error) {
+        console.error('Error deleting savings goal:', error);
+
+        return res.status(500).json({
+            error: 'Failed to delete savings goal.'
+        });
+    }
+};
