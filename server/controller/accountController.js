@@ -57,3 +57,60 @@ export const createAccount = (req, res) => {
         });
     }
 }
+
+export const getAccounts = (req, res) => {
+    try {
+        const accounts = db.prepare(`
+            SELECT * FROM accounts
+            ORDER BY created_at DESC, id DESC
+        `).all()
+
+        return res.status(200).json({
+            count: accounts.length,
+            accounts
+        });
+
+    } catch (error) {
+        console.error('Error retrieving accounts.')
+
+        return res.status(500).json({
+            error: 'Failed to retrieve accounts.'
+        })
+    }
+}
+
+export const getAccountById = (req, res) => {
+    try {
+        const { id } = req.params;
+        const accountId = Number(id);
+
+        // Validate ID
+        if (!Number.isInteger(accountId) || accountId <= 0) {
+            return res.status(400).json({
+                error: 'Invalid account ID.'
+            });
+        }
+
+        const account = db.prepare(`
+            SELECT * FROM accounts
+            WHERE id = ?
+        `).get(accountId);
+
+        if (!account) {
+            return res.status(404).json({
+                error: 'Account not found.'
+            });
+        }
+
+        return res.status(200).json({
+            account
+        });
+
+    } catch (error) {
+        console.error('Error retrieving account:', error);
+
+        return res.status(500).json({
+            error: 'Failed to retrieve account.'
+        });
+    }
+};
